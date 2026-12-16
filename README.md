@@ -138,12 +138,12 @@ Seco precisa ser maior que molhado, inclusive quando um dos campos fica em branc
 
 São quatro camadas, porque água e eletricidade não perdoam:
 
-1. **Servidor**: nenhuma bomba fica ligada mais que o limite de segurança (padrão 120 s). Depois do corte, ela só volta a ligar quando o programa der `unpower`. Parar o programa, um erro de execução ou fechar o servidor desliga tudo.
+1. **Servidor**: nenhuma bomba fica ligada mais que o limite de segurança (padrão 120 s). Ligações separadas por menos de 5 s de pausa contam como uma só, então um programa que alterna `power` e `unpower` sem parar também é cortado. Depois do corte, ela só volta a ligar com um `unpower` seguido de 5 s desligada. Parar o programa, um erro de execução ou fechar o servidor desliga tudo.
 2. **Servidor**: leitura implausível (0 ou 4095, típico de fio solto) nunca decide rega. O `mine` devolve -1 e a bomba daquele sensor não liga. Num programa personalizado, em que não dá para saber qual sensor comanda qual bomba, nenhuma bomba liga enquanto houver sensor sem sinal. O teste manual da bomba continua funcionando.
 3. **Firmware**: sem resposta do servidor (Wi-Fi caiu, PC desligou), desliga todos os relés em no máximo 5 s. O corte pode acontecer a partir de cerca de 2 s de silêncio. Use sempre o IP em `SERVIDOR`, não um nome.
 4. **Firmware**: um relé ligado além do limite é desligado e só volta a ligar depois que o servidor pedir para desligar.
 
-O que estas camadas não cobrem: quem está na mesma rede consegue usar o painel, porque não há login. E um programa personalizado que alterna `power` e `unpower` sem parar não é barrado pelo limite, que conta cada ligação separadamente.
+O que estas camadas não cobrem: quem está na mesma rede consegue usar o painel, porque não há login. E o limite do firmware (camada 4) ainda conta cada ligação separadamente.
 
 ## Estrutura
 

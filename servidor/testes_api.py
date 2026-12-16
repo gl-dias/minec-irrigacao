@@ -20,7 +20,7 @@ import unittest
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 
-from hardware import Hardware, leitura_plausivel  # noqa: E402
+from hardware import PAUSA_MINIMA, Hardware, leitura_plausivel  # noqa: E402
 
 SERVIDOR = os.path.join(AQUI, "servidor.py")
 
@@ -244,8 +244,53 @@ class TesteLimiteDaBomba(Base):
         h.acionar("b", 26, True)
         self.assertFalse(h.saida(26), "travada até o unpower")
         h.acionar("b", 26, False)
+        h.desligou_em[26] -= PAUSA_MINIMA  # a pausa mínima passou
         h.acionar("b", 26, True)
         self.assertTrue(h.saida(26))
+
+    def test_religar_logo_depois_do_corte_espera_a_pausa(self):
+        h = _hardware({"modo": "simulacao", "limite_bomba": 5})
+        h.acionar("b", 26, True)
+        h.ligado_desde[26] -= 10
+        h._passo(time.time())
+        h.acionar("b", 26, False)
+        h.acionar("b", 26, True)
+        self.assertFalse(h.saida(26), "unpower seguido de power não pode zerar o limite")
+        h.desligou_em[26] -= PAUSA_MINIMA
+        h.acionar("b", 26, True)
+        self.assertTrue(h.saida(26))
+
+    def test_liga_e_desliga_sem_parar_soma_o_tempo(self):
+        # o furo descrito no artigo: cada ligação curta zerava a contagem do limite
+        h = _hardware({"modo": "simulacao", "limite_bomba": 5})
+        for _ in range(3):
+            h.acionar("b", 26, True)
+            h.ligado_desde[26] -= 2   # 2 s ligada
+            h._passo(time.time())
+            if h.saida(26):
+                h.acionar("b", 26, False)   # e religa logo em seguida
+        self.assertFalse(h.saida(26), "3 x 2 s seguidos passam do limite de 5 s")
+        self.assertIn(26, h.travadas)
+
+    def test_pausa_de_verdade_zera_a_contagem(self):
+        h = _hardware({"modo": "simulacao", "limite_bomba": 5})
+        for _ in range(3):
+            h.acionar("b", 26, True)
+            h.ligado_desde[26] -= 4
+            h._passo(time.time())
+            self.assertTrue(h.saida(26), "4 s por vez, com pausa, ficam abaixo do limite")
+            h.acionar("b", 26, False)
+            h.desligou_em[26] -= PAUSA_MINIMA
+
+    def test_pausa_conta_no_tempo_acelerado(self):
+        # na simulação 60x, 0,1 s de relógio são 6 s de programa: já é pausa
+        h = _hardware({"modo": "simulacao", "limite_bomba": 5, "fator_tempo": 60})
+        h.acionar("b", 26, True)
+        h.ligado_desde[26] -= 4 / 60
+        h.acionar("b", 26, False)
+        h.desligou_em[26] -= 0.1
+        h.acionar("b", 26, True)
+        self.assertLess((time.time() - h.ligado_desde[26]) * 60, 1)
 
 
 class TesteOrigem(Base):

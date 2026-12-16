@@ -23,6 +23,9 @@ PERIODO_SYNC_MS = 500
 SEM_LEITURA = -1           # valor do 'mine' quando não há leitura confiável
 SECAGEM_POR_SEG = 0.05     # % por segundo (simulação)
 REGA_POR_SEG = 2.0         # % por segundo com a bomba ligada (simulação)
+PAUSA_MINIMA = 5.0         # s de bomba desligada para o tempo ligado voltar a zero
+                           # (igual ao menor intervalo que o painel aceita, então o
+                           # programa gerado nunca soma uma rega com a seguinte)
 
 
 def bruto_para_umidade(bruto: float, seco: float, molhado: float) -> int:
@@ -58,6 +61,11 @@ class Hardware:
         self.sim: Dict[int, float] = {}           # pino -> umidade simulada (%)
         self._ultima_simulacao = time.time()
         self.travadas: set = set()                # pinos cortados pelo limite de segurança
+        # Contra o programa que alterna power/unpower sem parar: se a bomba volta a
+        # ligar antes de PAUSA_MINIMA, o tempo ligado continua de onde parou em vez
+        # de recomeçar do zero, e o limite de segurança vale para a soma.
+        self.acumulado: Dict[int, float] = {}     # pino -> s ligados (tempo do programa) até o último desligamento
+        self.desligou_em: Dict[int, float] = {}   # pino -> instante do último desligamento
         self._recusas: set = set()                # (pino, motivo) já avisados no console
         self.esp = {"ultimo": 0.0, "ip": None, "rssi": None, "id": None, "fw": None}
         self._estava_online = False
@@ -142,10 +150,21 @@ class Hardware:
                 self.cond.wait(0.25)
         return 0
 
+    def _tempo_herdado(self, pino: int, agora: float) -> float:
+        """Segundos ligados que a próxima ligação herda (0 depois de uma pausa de verdade)."""
+        desligou = self.desligou_em.get(pino)
+        if desligou is None or (agora - desligou) * self.fator_tempo() >= PAUSA_MINIMA:
+            return 0.0
+        return self.acumulado.get(pino, 0.0)
+
     def _motivo_de_recusa(self, pino: int) -> Optional[str]:
         """Por que esta bomba não pode ligar agora (None = pode)."""
         if pino in self.travadas:
             return "passou do limite de segurança e só volta a ligar depois de um 'unpower'"
+        limite = float(self.cfg().get("limite_bomba", 120))
+        if self._tempo_herdado(pino, time.time()) >= limite:
+            return (f"ficou {int(limite)} s ligada somando as ligações seguidas e precisa de "
+                    f"{int(PAUSA_MINIMA)} s desligada antes de ligar de novo")
         if self.modo != "esp32":
             return None
         cfg = self.cfg()
@@ -174,11 +193,16 @@ class Hardware:
                         self._recusas.add((pino, motivo))
                         self.registrar("aviso", f"'{nome}' (GPIO {pino}) não ligou: {motivo}.")
                     return
+            agora = time.time()
             self.saidas[pino] = ligado
             if ligado and not antes:
-                self.ligado_desde[pino] = time.time()
+                # religou logo depois de desligar: o relógio do limite continua contando
+                self.ligado_desde[pino] = agora - self._tempo_herdado(pino, agora) / self.fator_tempo()
             if not ligado:
-                self.ligado_desde.pop(pino, None)
+                desde = self.ligado_desde.pop(pino, None)
+                if antes and desde is not None:
+                    self.acumulado[pino] = (agora - desde) * self.fator_tempo()
+                    self.desligou_em[pino] = agora
                 self.travadas.discard(pino)
             self._recusas = {r for r in self._recusas if r[0] != pino}
         if ligado != antes:
@@ -189,6 +213,10 @@ class Hardware:
     def desligar_tudo(self):
         with self.lock:
             self._integrar_simulacao()
+            agora = time.time()
+            for pino, desde in self.ligado_desde.items():
+                self.acumulado[pino] = (agora - desde) * self.fator_tempo()
+                self.desligou_em[pino] = agora
             for pino in list(self.saidas):
                 self.saidas[pino] = False
             self.ligado_desde.clear()
@@ -278,6 +306,8 @@ class Hardware:
                     self.saidas[pino] = False
                     self.ligado_desde.pop(pino, None)
                     self.travadas.add(pino)
+                    self.acumulado[pino] = limite
+                    self.desligou_em[pino] = agora
                     self.registrar("aviso", f"Segurança: bomba do GPIO {pino} desligada após {int(limite)} s ligada sem parar. Só volta a ligar depois de um 'unpower'.")
 
             self._integrar_simulacao()
