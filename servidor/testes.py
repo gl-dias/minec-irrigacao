@@ -757,5 +757,62 @@ class TesteRegrasDoCompilador(unittest.TestCase):
         self.assertFalse(compilar("observer s = 33\nlever b = 33").ok)
 
 
+class TesteRecuperacaoDeErros(unittest.TestCase):
+    """Modo pânico: o parser anota o erro, pula até a próxima instrução e continua."""
+
+    def sintaticos(self, codigo):
+        r = compilar(codigo)
+        self.assertFalse(r.ok)
+        self.assertTrue(all(e.fase == "Sintática" for e in r.erros), [str(e) for e in r.erros])
+        return [e.linha for e in r.erros]
+
+    def test_mostra_todos_os_erros_de_uma_vez(self):
+        codigo = "craft a = 1\nsay a +\ncraft b = \nsay b\nif a { say 1"
+        self.assertEqual(self.sintaticos(codigo), [3, 4, 5])
+
+    def test_erro_dentro_do_bloco_nao_esconde_o_de_fora(self):
+        codigo = "while true {\n  power\n  wait 1\n}\ncraft = 2"
+        self.assertEqual(self.sintaticos(codigo), [3, 5])
+
+    def test_um_erro_por_linha(self):
+        self.assertEqual(self.sintaticos("craft = = = 3 + + )"), [1])
+
+    def test_chave_sobrando_nao_trava(self):
+        self.assertEqual(self.sintaticos("say 1\n}\n}\nsay 2"), [2, 3])
+
+    def test_retoma_na_palavra_que_comeca_instrucao(self):
+        # 'say 5' na mesma linha é lido normalmente depois do erro
+        self.assertEqual(self.sintaticos("craft x = say 5\nsay y +"), [1, 2])
+
+    def test_limite_de_erros(self):
+        codigo = "\n".join("craft = 1" for _ in range(50))
+        self.assertEqual(len(self.sintaticos(codigo)), 10)
+
+    def test_programa_valido_gera_a_mesma_arvore_de_antes(self):
+        from minec import LexerMineC, ParserMineC  # parser original, sem recuperação
+        cfg = {"intervalo": 120, "tempo_rega": 10, "canteiros": [
+            {"nome": "Cenouras", "variavel": "cenouras", "pino_sensor": 34, "pino_bomba": 26, "minimo": 30},
+            {"nome": "Trigo", "variavel": "trigo", "pino_sensor": 35, "pino_bomba": 27, "minimo": 40},
+        ]}
+        programas = [gerar_programa(cfg)]
+        programas += [open(f, encoding="utf-8").read() for f in glob.glob(os.path.join(AQUI, "..", "exemplos", "*.minec"))]
+        for codigo in programas:
+            with self.subTest(codigo[:30]):
+                original = ParserMineC(LexerMineC(codigo).tokenize()).parse().print_tree()
+                self.assertEqual(compilar(codigo, checar_pinos=False).ast_texto(), original)
+
+    def test_sequencias_aleatorias_terminam_sem_excecao(self):
+        import random
+        pedacos = ["craft", "x", "=", "1", "+", "(", ")", "{", "}", "if", "while", "say", "power",
+                   "command", "f", ",", "drop", "wait", "\n", "true", "and", '"t"', "mine", "repeat"]
+        aleatorio = random.Random(2026)
+        for _ in range(2000):
+            codigo = " ".join(aleatorio.choice(pedacos) for _ in range(aleatorio.randint(1, 40)))
+            r = compilar(codigo)
+            self.assertEqual(r.ok, not r.erros, codigo)
+            self.assertLessEqual(len(r.erros), 10, codigo)
+            json.dumps(r.para_dict(), allow_nan=False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

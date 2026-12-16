@@ -132,7 +132,7 @@ Seco precisa ser maior que molhado, inclusive quando um dos campos fica em branc
 - **Cartões dos locais**: umidade ao vivo, mínimo recomendado, hora da última leitura feita pelo programa (`mine`), contagem até a próxima verificação e se precisa irrigar. O cartão fica azul enquanto a bomba está ligada.
 - **Adicionar sensor**: nome, pino do sensor, pino da bomba (até 8 bombas diferentes) e umidade mínima. O programa MineC é gerado de novo e reiniciado na hora.
 - **Frequência** (botão `2 min`): intervalo entre verificações e tempo de rega.
-- **Programa MineC**: console com tudo que o programa diz (`say`), e as abas **Código**, **Tokens** e **AST** mostrando cada fase do compilador. Dá para editar o código e rodar a sua versão; os erros aparecem com a linha marcada. Código com erro não substitui o que já está salvo: o programa anterior segue valendo.
+- **Programa MineC**: console com tudo que o programa diz (`say`), e as abas **Código**, **Tokens** e **AST** mostrando cada fase do compilador. Dá para editar o código e rodar a sua versão; os erros aparecem com a linha marcada. O parser se recupera em modo pânico, então todos os erros de sintaxe aparecem de uma vez (até 10), em vez de só o primeiro. Código com erro não substitui o que já está salvo: o programa anterior segue valendo.
 
 ## Segurança
 

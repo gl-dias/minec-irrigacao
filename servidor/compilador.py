@@ -41,8 +41,93 @@ from minec import (  # noqa: E402
 # 1. PARSER COM NÚMERO DE LINHA
 # =====================================================================
 
+# Tokens que podem começar uma instrução: é neles que o parser retoma depois de um erro.
+INICIO_DE_INSTRUCAO = {
+    TokenType.TK_CRAFT, TokenType.TK_OBSERVER, TokenType.TK_LEVER, TokenType.TK_MINE,
+    TokenType.TK_SAY, TokenType.TK_IF, TokenType.TK_WHILE, TokenType.TK_REPEAT,
+    TokenType.TK_POWER, TokenType.TK_UNPOWER, TokenType.TK_WAIT, TokenType.TK_DROP,
+    TokenType.TK_COMMAND,
+}
+MAX_ERROS_SINTATICOS = 10
+
+
+class _ErrosDemais(Exception):
+    """Interrompe a análise sintática quando já há erros suficientes para mostrar."""
+
+
 class ParserComLinhas(ParserMineC):
-    """Mesmo parser do projeto, mas grava `node.linha` em cada nó criado."""
+    """Mesmo parser do projeto, mas grava `node.linha` em cada nó criado e,
+    em vez de parar no primeiro erro, se recupera em modo pânico: anota o erro,
+    descarta tokens até o começo da próxima instrução e continua. Assim um
+    programa com vários erros mostra todos de uma vez (até MAX_ERROS_SINTATICOS)."""
+
+    def __init__(self, tokens):
+        super().__init__(tokens)
+        self.erros_sintaticos: List[SyntaxError] = []
+        self._linhas_com_erro = set()
+
+    # ---- recuperação de erros (modo pânico) ------------------------------
+
+    def _instrucao_protegida(self, ler_instrucao):
+        """Lê uma instrução; se ela tiver erro de sintaxe, anota e sincroniza.
+        Devolve o nó lido ou None quando a instrução foi descartada."""
+        inicio = self.current
+        try:
+            return ler_instrucao()
+        except SyntaxError as exc:
+            self._anotar(exc)
+            if self.current == inicio:   # garante progresso: nunca tenta o mesmo token duas vezes
+                self.advance()
+            self._sincronizar()
+            return None
+
+    def _anotar(self, exc: SyntaxError):
+        linha = self.peek().line
+        # um erro por linha: os seguintes na mesma linha quase sempre são consequência do primeiro
+        if linha in self._linhas_com_erro:
+            return
+        self._linhas_com_erro.add(linha)
+        self.erros_sintaticos.append(exc)
+        if len(self.erros_sintaticos) >= MAX_ERROS_SINTATICOS:
+            raise _ErrosDemais()
+
+    def _sincronizar(self):
+        """Descarta tokens até um ponto seguro: '}' (fim do bloco), uma palavra que
+        começa instrução, ou um identificador que abre uma linha nova."""
+        linha_do_erro = self.previous().line if self.current > 0 else self.peek().line
+        while not self.is_at_end():
+            tok = self.peek()
+            if tok.type == TokenType.TK_RBRACE or tok.type in INICIO_DE_INSTRUCAO:
+                return
+            if tok.type == TokenType.TK_IDENTIFIER and tok.line > linha_do_erro:
+                return
+            self.advance()
+
+    def parse(self):
+        body = []
+        try:
+            while not self.is_at_end():
+                if self.match(TokenType.TK_COMMAND):
+                    no = self._instrucao_protegida(self.command_declaration)
+                else:
+                    no = self._instrucao_protegida(self.statement)
+                if no is not None:
+                    body.append(no)
+        except _ErrosDemais:
+            pass
+        return ProgramNode(body)
+
+    def block(self):
+        self.consume(TokenType.TK_LBRACE, "Esperado '{' para iniciar o bloco.")
+        stmts = []
+        while not self.check(TokenType.TK_RBRACE) and not self.is_at_end():
+            no = self._instrucao_protegida(self.statement)
+            if no is not None:
+                stmts.append(no)
+        self.consume(TokenType.TK_RBRACE, "Esperado '}' para fechar o bloco.")
+        return stmts
+
+    # ---- número de linha em cada nó ----------------------------------------
 
     def _marcar(self, no, linha):
         if isinstance(no, ASTNode) and getattr(no, "linha", None) is None:
@@ -626,6 +711,10 @@ def compilar(codigo: str, checar_pinos: bool = True, pinos_como_erro: bool = Tru
         return Resultado(False, tokens=tokens, erros=[_mensagem_de_syntaxerror("Sintática", exc)])
     except (RecursionError, MemoryError):
         return Resultado(False, tokens=tokens, erros=[Mensagem("Sintática", MSG_COMPLEXO_DEMAIS, parser.peek().line)])
+    if parser.erros_sintaticos:
+        # com erro de sintaxe a árvore está incompleta: a análise semântica não roda
+        return Resultado(False, tokens=tokens,
+                         erros=[_mensagem_de_syntaxerror("Sintática", e) for e in parser.erros_sintaticos])
 
     sem = AnalisadorSemantico(checar_pinos, pinos_como_erro)
     try:
