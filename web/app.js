@@ -40,11 +40,45 @@
     const resp = await fetch(url, opcoes).catch(() => { throw new Error("Sem contato com o servidor."); });
     let dados = null;
     try { dados = await resp.json(); } catch { /* sem corpo */ }
+    if (resp.status === 401 && dados && dados.login) {
+      abrirLogin();
+      throw new Error("Entre com a senha para usar o painel.");
+    }
     if (!resp.ok && resp.status !== 422) {
       throw new Error((dados && dados.erro) || `Erro ${resp.status}`);
     }
     return { status: resp.status, dados };
   }
+
+  // ------------------------------------------------------------------
+  // login (servidor iniciado com --senha)
+  // ------------------------------------------------------------------
+
+  const dlgLogin = $("#dlg-login");
+  dlgLogin.addEventListener("cancel", (e) => e.preventDefault()); // sem senha não há painel
+
+  function abrirLogin() {
+    if (dlgLogin.open) return;
+    $("#login-erro").textContent = "";
+    dlgLogin.showModal();
+    $("#login-senha").focus();
+  }
+
+  $("#form-login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const erro = $("#login-erro");
+    erro.textContent = "";
+    const resp = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ senha: $("#login-senha").value }),
+    }).catch(() => null);
+    if (!resp) { erro.textContent = "Sem contato com o servidor."; return; }
+    if (resp.ok) { location.reload(); return; } // recarrega tudo já com a sessão
+    const dados = await resp.json().catch(() => null);
+    erro.textContent = (dados && dados.erro) || `Erro ${resp.status}`;
+    $("#login-senha").select();
+  });
 
   const dois = (n) => String(n).padStart(2, "0");
   const hora = (t, comSegundos = false) => {
@@ -395,6 +429,7 @@
       atualizarDialogos(dados);
       anunciarMudancas(dados);
     } catch {
+      if (dlgLogin.open) return; // falta só a senha: o servidor está no ar
       marcarConexao(false);
       if (estado.atual) {
         renderTopo(estado.atual);

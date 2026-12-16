@@ -3,6 +3,7 @@ Servidor do protótipo MineC (back-end).
 
     python servidor/servidor.py            # porta 8000
     python servidor/servidor.py --porta 9000
+    python servidor/servidor.py --senha "minha senha"   # painel só com login
 
 Só usa a biblioteca padrão do Python. Ele:
   * serve o painel web (pasta web);
@@ -23,12 +24,14 @@ import sys
 import threading
 import time
 import uuid
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 
+from autenticacao import NOME_COOKIE, Autenticacao  # noqa: E402
 from compilador import compilar, problema_pino_atuador, problema_pino_sensor  # noqa: E402
 from gerador import gerar_programa, nome_de_variavel  # noqa: E402
 from hardware import Hardware  # noqa: E402
@@ -509,6 +512,10 @@ class App:
 # =====================================================================
 
 app: App = None
+auth = Autenticacao(None)  # sem senha até o main() dizer o contrário
+
+# rotas da API que funcionam sem login: entrar, saber se precisa entrar, e o ESP32
+ROTAS_LIVRES = {"/api/login", "/api/sessao", "/api/esp32/sync"}
 
 
 def host_confiavel(host):
@@ -535,16 +542,51 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------- respostas ----------------
 
-    def _enviar(self, status, corpo: bytes, tipo):
+    def _enviar(self, status, corpo: bytes, tipo, cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(corpo)))
         self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(corpo)
 
-    def _json(self, dados, status=200):
-        self._enviar(status, json.dumps(dados, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+    def _json(self, dados, status=200, cookie=None):
+        self._enviar(status, json.dumps(dados, ensure_ascii=False).encode("utf-8"),
+                     "application/json; charset=utf-8", cookie)
+
+    def _token(self):
+        try:
+            biscoito = SimpleCookie(self.headers.get("Cookie") or "")
+        except CookieError:
+            return None
+        item = biscoito.get(NOME_COOKIE)
+        return item.value if item else None
+
+    def _login(self, metodo, rota):
+        """Rotas de sessão. Devolve True se respondeu."""
+        if metodo == "GET" and rota == "/api/sessao":
+            self._json({"protegido": auth.ativa, "logado": auth.valida(self._token())})
+            return True
+        if metodo == "POST" and rota == "/api/login":
+            ip = self.client_address[0]
+            if not auth.ativa:
+                self._json({"ok": True})
+            elif auth.bloqueado(ip):
+                self._json({"erro": "Muitas tentativas. Espere um minuto e tente de novo.", "login": True}, 429)
+            else:
+                token = auth.entrar(self._corpo_json().get("senha"), ip)
+                if token:
+                    self._json({"ok": True}, cookie=auth.cookie(token))
+                else:
+                    self._json({"erro": "Senha incorreta.", "login": True}, 401)
+            return True
+        if metodo == "POST" and rota == "/api/logout":
+            auth.sair(self._token())
+            self._json({"ok": True}, cookie=auth.cookie_apagado())
+            return True
+        return False
 
     def _corpo(self):
         tamanho = int(self.headers.get("Content-Length") or 0)
@@ -598,7 +640,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._conferir_origem(metodo)
             if metodo == "GET" and not rota.startswith("/api/"):
-                return self._arquivo(url.path)
+                return self._arquivo(url.path)  # o painel carrega e mostra a tela de login
+
+            if self._login(metodo, rota):
+                return
+            if rota not in ROTAS_LIVRES and not auth.valida(self._token()):
+                return self._json({"erro": "Entre com a senha para usar o painel.", "login": True}, 401)
 
             if metodo == "GET" and rota == "/api/estado":
                 desde = int(parse_qs(url.query).get("desde", ["0"])[0] or 0)
@@ -701,7 +748,7 @@ def ip_da_rede():
 
 
 def main():
-    global app, PASTA_DADOS, ARQUIVO_CONFIG
+    global app, auth, PASTA_DADOS, ARQUIVO_CONFIG
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except AttributeError:
@@ -711,7 +758,10 @@ def main():
     parser.add_argument("--porta", type=int, default=8000)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--dados", default=PASTA_DADOS, help="pasta do config.json (os testes usam uma temporária)")
+    parser.add_argument("--senha", default=os.environ.get("MINEC_SENHA"),
+                        help="exige login no painel (também pode vir da variável MINEC_SENHA)")
     args = parser.parse_args()
+    auth = Autenticacao(args.senha)
 
     PASTA_DADOS = os.path.abspath(args.dados)
     ARQUIVO_CONFIG = os.path.join(PASTA_DADOS, "config.json")
@@ -737,6 +787,8 @@ def main():
     print(f"  Painel neste computador:  http://localhost:{args.porta}")
     print(f"  Painel no celular (mesma rede Wi-Fi): http://{ip}:{args.porta}")
     print(f"  No firmware do ESP32 use: SERVIDOR = \"http://{ip}:{args.porta}\"")
+    print("  Painel protegido por senha." if auth.ativa else
+          "  Painel sem senha: qualquer pessoa nesta rede pode usar. Para exigir login, use --senha.")
     print("")
     try:
         servidor.serve_forever()

@@ -39,18 +39,21 @@ class Base(unittest.TestCase):
         self.processo = None
         self.addCleanup(self.derrubar)
 
-    def subir(self, config=None, esperar=True):
+    def subir(self, config=None, esperar=True, senha=None):
         self.derrubar()  # um subTest que falhou no meio não pode deixar servidor vivo
         if config is not None:
             with open(os.path.join(self.pasta, "config.json"), "w", encoding="utf-8") as f:
                 f.write(config if isinstance(config, str) else json.dumps(config))
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        env.pop("MINEC_SENHA", None)
+        if senha is not None:
+            env["MINEC_SENHA"] = senha
         self.saida = open(os.path.join(self.pasta, "saida.log"), "w", encoding="utf-8")
         self.processo = subprocess.Popen(
             [sys.executable, SERVIDOR, "--porta", str(self.porta), "--host", "127.0.0.1", "--dados", self.pasta],
             stdout=self.saida, stderr=subprocess.STDOUT, env=env)
         if esperar:
-            self.esperar(lambda: self.req("GET", "/api/estado")[0] == 200, "o servidor não subiu", tolerar=OSError)
+            self.esperar(lambda: self.req("GET", "/api/sessao")[0] == 200, "o servidor não subiu", tolerar=OSError)
 
     def derrubar(self):
         if self.processo:
@@ -59,7 +62,7 @@ class Base(unittest.TestCase):
             self.saida.close()
             self.processo = None
 
-    def req(self, metodo, rota, corpo=None, cru=None, headers=None):
+    def req(self, metodo, rota, corpo=None, cru=None, headers=None, resposta=False):
         c = http.client.HTTPConnection("127.0.0.1", self.porta, timeout=5)
         h = dict(headers or {})
         dados = cru
@@ -72,6 +75,8 @@ class Base(unittest.TestCase):
             b = r.read()
         finally:
             c.close()
+        if resposta:
+            return r
         if "json" in (r.getheader("Content-Type") or ""):
             return r.status, json.loads(b)
         return r.status, b.decode("utf-8", "replace")
@@ -543,6 +548,99 @@ class TesteUnidades(unittest.TestCase):
         self.assertIn("27:1", h.sincronizar({}, "x"))  # ligada: precisa aparecer até desligar
         h.acionar("velha", 27, False)
         self.assertNotIn("27", h.sincronizar({}, "x").split("saidas=")[1].split("\n")[0])
+
+
+class TesteLogin(Base):
+    SENHA = "horta-segura-2026"
+
+    def entrar(self, senha=SENHA):
+        r = self.req("POST", "/api/login", {"senha": senha}, resposta=True)
+        cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+        return r.status, cookie
+
+    def test_sem_senha_tudo_continua_aberto(self):
+        self.subir()
+        self.assertEqual(self.req("GET", "/api/sessao")[1], {"protegido": False, "logado": True})
+        self.assertEqual(self.req("GET", "/api/estado")[0], 200)
+
+    def test_com_senha_a_api_exige_login(self):
+        self.subir(senha=self.SENHA)
+        self.assertEqual(self.req("GET", "/api/sessao")[1], {"protegido": True, "logado": False})
+        for metodo, rota, corpo in (("GET", "/api/estado", None), ("GET", "/api/programa", None),
+                                    ("POST", "/api/programa/rodar", {"codigo": "lever b = 26\npower b"}),
+                                    ("POST", "/api/bomba/testar", {"pino": 26}),
+                                    ("PUT", "/api/ajustes", {"modo": "esp32"})):
+            with self.subTest(rota):
+                st, d = self.req(metodo, rota, corpo)
+                self.assertEqual(st, 401)
+                self.assertTrue(d["login"])
+        self.assertEqual(self.req("GET", "/")[0], 200, "o painel carrega para mostrar a tela de login")
+
+    def test_esp32_continua_sincronizando_sem_login(self):
+        self.subir({"modo": "esp32", "rodar_ao_iniciar": False}, senha=self.SENHA)
+        self.assertIn("periodo=", self.sync(b"a34=2000"))
+
+    def test_senha_certa_abre_e_sair_fecha(self):
+        self.subir(senha=self.SENHA)
+        st, cookie = self.entrar()
+        self.assertEqual(st, 200)
+        self.assertTrue(cookie.startswith("minec_sessao="))
+        h = {"Cookie": cookie}
+        self.assertEqual(self.req("GET", "/api/estado", headers=h)[0], 200)
+        self.assertEqual(self.req("GET", "/api/sessao", headers=h)[1]["logado"], True)
+        self.req("POST", "/api/logout", headers=h)
+        self.assertEqual(self.req("GET", "/api/estado", headers=h)[0], 401)
+
+    def test_cookie_protegido(self):
+        self.subir(senha=self.SENHA)
+        r = self.req("POST", "/api/login", {"senha": self.SENHA}, resposta=True)
+        flags = r.getheader("Set-Cookie")
+        self.assertIn("HttpOnly", flags)
+        self.assertIn("SameSite=Strict", flags)
+
+    def test_senha_errada_e_bloqueio_por_tentativas(self):
+        self.subir(senha=self.SENHA)
+        for _ in range(5):
+            self.assertEqual(self.entrar("errada")[0], 401)
+        self.assertEqual(self.entrar()[0], 429, "depois de 5 erros nem a senha certa entra por 1 minuto")
+
+    def test_token_inventado_nao_entra(self):
+        self.subir(senha=self.SENHA)
+        h = {"Cookie": "minec_sessao=inventado"}
+        self.assertEqual(self.req("GET", "/api/estado", headers=h)[0], 401)
+
+    def test_login_de_outra_origem_recusado(self):
+        self.subir(senha=self.SENHA)
+        st, _ = self.req("POST", "/api/login", {"senha": self.SENHA}, headers={"Origin": "http://site-mau.com"})
+        self.assertEqual(st, 403)
+
+
+class TesteAutenticacaoUnidade(unittest.TestCase):
+    def test_sessao_expira(self):
+        from autenticacao import DURACAO_SESSAO, Autenticacao
+        agora = [1000.0]
+        a = Autenticacao("x", relogio=lambda: agora[0])
+        token = a.entrar("x", "1.2.3.4")
+        self.assertTrue(a.valida(token))
+        agora[0] += DURACAO_SESSAO + 1
+        self.assertFalse(a.valida(token))
+
+    def test_bloqueio_passa_depois_da_janela(self):
+        from autenticacao import JANELA_TENTATIVAS, Autenticacao
+        agora = [0.0]
+        a = Autenticacao("x", relogio=lambda: agora[0])
+        for _ in range(5):
+            a.entrar("y", "ip")
+        self.assertTrue(a.bloqueado("ip"))
+        self.assertFalse(a.bloqueado("outro-ip"))
+        agora[0] += JANELA_TENTATIVAS + 1
+        self.assertFalse(a.bloqueado("ip"))
+
+    def test_senha_nao_texto(self):
+        from autenticacao import Autenticacao
+        a = Autenticacao("x")
+        self.assertIsNone(a.entrar(None, "ip"))
+        self.assertIsNone(a.entrar(123, "ip"))
 
 
 if __name__ == "__main__":

@@ -283,6 +283,22 @@
     </form>
   </dialog>
 
+  <!-- Login: só aparece quando o servidor foi iniciado com --senha -->
+  <dialog class="folha folha-pequena" id="dlg-login" aria-labelledby="login-titulo">
+    <form id="form-login">
+      <h2 id="login-titulo">Entrar</h2>
+      <p>Este painel está protegido por senha.</p>
+      <label class="campo">
+        <span>Senha</span>
+        <input type="password" id="login-senha" autocomplete="current-password" required>
+      </label>
+      <p class="login-erro" id="login-erro" role="alert"></p>
+      <div class="folha-acoes">
+        <button class="botao" type="submit">Entrar</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="aviso-flutuante" id="toast" role="status"></div>
 
   <script src="icones.js"></script>
