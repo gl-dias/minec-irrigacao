@@ -45,6 +45,13 @@ O painel abre em **modo simulação**: dá para testar tudo sem hardware, mexend
 
 > Windows: use `py` no lugar de `python`. Se o firewall perguntar, permita o acesso na rede privada (o ESP32 e o celular precisam alcançar a porta 8000).
 
+Para exigir senha no painel (recomendado fora de sala de aula), suba o servidor com `--senha`:
+
+```bash
+python servidor/servidor.py --senha "minha senha"
+# ou: MINEC_SENHA="minha senha" python servidor/servidor.py
+```
+
 Abra o painel por IP, por `localhost` ou por um nome de rede local (`meu-pc`, `meu-pc.local`). Pedidos com um domínio de fora no endereço são recusados, para que nenhum site comande a bomba pelo seu navegador.
 
 ## Demonstração sem hardware
@@ -132,18 +139,20 @@ Seco precisa ser maior que molhado, inclusive quando um dos campos fica em branc
 - **Cartões dos locais**: umidade ao vivo, mínimo recomendado, hora da última leitura feita pelo programa (`mine`), contagem até a próxima verificação e se precisa irrigar. O cartão fica azul enquanto a bomba está ligada.
 - **Adicionar sensor**: nome, pino do sensor, pino da bomba (até 8 bombas diferentes) e umidade mínima. O programa MineC é gerado de novo e reiniciado na hora.
 - **Frequência** (botão `2 min`): intervalo entre verificações e tempo de rega.
-- **Programa MineC**: console com tudo que o programa diz (`say`), e as abas **Código**, **Tokens** e **AST** mostrando cada fase do compilador. Dá para editar o código e rodar a sua versão; os erros aparecem com a linha marcada. Código com erro não substitui o que já está salvo: o programa anterior segue valendo.
+- **Programa MineC**: console com tudo que o programa diz (`say`), e as abas **Código**, **Tokens** e **AST** mostrando cada fase do compilador. Dá para editar o código e rodar a sua versão; os erros aparecem com a linha marcada. O parser se recupera em modo pânico, então todos os erros de sintaxe aparecem de uma vez (até 10), em vez de só o primeiro. Código com erro não substitui o que já está salvo: o programa anterior segue valendo.
 
 ## Segurança
 
 São quatro camadas, porque água e eletricidade não perdoam:
 
-1. **Servidor**: nenhuma bomba fica ligada mais que o limite de segurança (padrão 120 s). Depois do corte, ela só volta a ligar quando o programa der `unpower`. Parar o programa, um erro de execução ou fechar o servidor desliga tudo.
+1. **Servidor**: nenhuma bomba fica ligada mais que o limite de segurança (padrão 120 s). Ligações separadas por menos de 5 s de pausa contam como uma só, então um programa que alterna `power` e `unpower` sem parar também é cortado. Depois do corte, ela só volta a ligar com um `unpower` seguido de 5 s desligada. Parar o programa, um erro de execução ou fechar o servidor desliga tudo.
 2. **Servidor**: leitura implausível (0 ou 4095, típico de fio solto) nunca decide rega. O `mine` devolve -1 e a bomba daquele sensor não liga. Num programa personalizado, em que não dá para saber qual sensor comanda qual bomba, nenhuma bomba liga enquanto houver sensor sem sinal. O teste manual da bomba continua funcionando.
 3. **Firmware**: sem resposta do servidor (Wi-Fi caiu, PC desligou), desliga todos os relés em no máximo 5 s. O corte pode acontecer a partir de cerca de 2 s de silêncio. Use sempre o IP em `SERVIDOR`, não um nome.
 4. **Firmware**: um relé ligado além do limite é desligado e só volta a ligar depois que o servidor pedir para desligar.
 
-O que estas camadas não cobrem: quem está na mesma rede consegue usar o painel, porque não há login. E um programa personalizado que alterna `power` e `unpower` sem parar não é barrado pelo limite, que conta cada ligação separadamente.
+**Login (opcional)**: com `--senha`, o painel e a API só funcionam depois de entrar. A senha fica só na memória, como hash PBKDF2 com sal; a sessão é um cookie `HttpOnly` e `SameSite=Strict` de 12 horas, e 5 senhas erradas seguidas bloqueiam o IP por 1 minuto.
+
+O que estas camadas não cobrem: sem `--senha`, quem está na mesma rede consegue usar o painel. Com senha, o endpoint do ESP32 (`/api/esp32/sync`) continua aberto, porque o firmware não guarda sessão; alguém na rede poderia enviar leituras falsas. A conexão é HTTP sem criptografia, então a senha trafega em texto puro na rede local. O limite do firmware (camada 4) ainda conta cada ligação separadamente.
 
 ## Estrutura
 
@@ -151,6 +160,7 @@ O que estas camadas não cobrem: quem está na mesma rede consegue usar o painel
 .
 ├── servidor/
 │   ├── servidor.py       # HTTP: painel, API e ponte com o ESP32
+│   ├── autenticacao.py   # login opcional do painel (--senha)
 │   ├── minec.py          # lexer e parser: cópia do minec.py do repositório
 │   ├── compilador.py     # parser com linhas + análise semântica + regras de pinos
 │   ├── interpretador.py  # executa a AST
@@ -189,6 +199,8 @@ limite=120        # segundos máximos de relé ligado
 
 | Método | Rota | Para quê |
 |---|---|---|
+| GET | `/api/sessao` | se o painel exige senha e se este navegador já entrou |
+| POST | `/api/login`, `/api/logout` | `{senha}` abre a sessão (cookie); `logout` fecha |
 | GET | `/api/estado?desde=N` | tudo que o painel mostra + mensagens novas do console |
 | GET | `/api/programa` | código atual e resultado da compilação |
 | POST | `/api/programa/compilar` | `{codigo}` devolve erros, avisos, tokens e AST |
